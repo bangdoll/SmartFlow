@@ -11,6 +11,8 @@ export interface NewsItem {
     click_count?: number;
     slug?: string;
     created_at?: string;
+    /** Set by hot ranking: distinct outlets that covered the same story. */
+    related_sources?: string[];
 }
 
 export interface Subscriber {

@@ -4,6 +4,10 @@ import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { NewsItem } from '@/types';
 import { WelcomeSection } from '@/components/welcome-section';
 import { PinnedGuideCard } from '@/components/pinned-guide-card';
+import { rankHotNews } from '@/lib/hot-ranking';
+
+const HOT_WINDOW_HOURS = 48;
+const FOCUS_COUNT = 5;
 
 // 使用 ISR (增量靜態再生)，每小時更新一次
 export const revalidate = 3600;
@@ -75,11 +79,14 @@ async function getLatestNews(): Promise<NewsItem[]> {
   if (!isSupabaseConfigured()) return FALLBACK_NEWS;
 
   try {
+    // Look at the last 48 hours so stories covered by several outlets can be merged and ranked.
+    const since = new Date(Date.now() - HOT_WINDOW_HOURS * 3600 * 1000).toISOString();
     const { data: items } = await supabase
       .from('news_items')
       .select('id, title, original_url, summary_zh, summary_en, title_en, slug, published_at, source, tags, created_at')
+      .gte('published_at', since)
       .order('published_at', { ascending: false })
-      .limit(50);
+      .limit(300);
 
     if (!items || items.length === 0) {
       console.log('DB Connection failed or Empty. Using Fallback Data.');
@@ -98,8 +105,11 @@ export default async function Home() {
     getLatestNews()
   ]);
 
-  // Wireframe 2 Logic: Only show Top 5. No more.
-  const focusItems = items.slice(0, 5);
+  // Wireframe 2 Logic: Only show Top 5, ranked by popularity (same story merged), not by time.
+  const ranked = rankHotNews(items, { limit: FOCUS_COUNT });
+  const focusItems = ranked.length >= FOCUS_COUNT
+    ? ranked
+    : [...ranked, ...items.filter(item => !ranked.some(r => r.id === item.id))].slice(0, FOCUS_COUNT);
 
   return (
     <main className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-950 transition-colors duration-500">
