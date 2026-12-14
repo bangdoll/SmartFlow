@@ -148,10 +148,12 @@ export function NewsFeed({ initialItems = [], mode = 'default', initialTag }: Ne
                 unique.set(item.id, item);
             }
         });
+        // Focus mode keeps the server's popularity order; other modes show newest first.
+        if (mode === 'focus') return Array.from(unique.values());
         return Array.from(unique.values()).sort((a, b) =>
             new Date(b.published_at).getTime() - new Date(a.published_at).getTime()
         );
-    }, [feedItems, loadedItems, sortBy]);
+    }, [feedItems, loadedItems, sortBy, mode]);
 
     // Apply Batch Translation
     const translatedCombined = useBatchTranslation(combined);
@@ -464,6 +466,14 @@ export function NewsFeed({ initialItems = [], mode = 'default', initialTag }: Ne
                                             <div className="flex items-center justify-between mb-2">
                                                 <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
                                                     <span className="font-semibold text-blue-600 dark:text-blue-400">{item.source}</span>
+                                                    {item.related_sources && item.related_sources.length > 1 && (
+                                                        <span
+                                                            className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-medium text-orange-700 dark:bg-orange-900/40 dark:text-orange-300"
+                                                            title={item.related_sources.join('、')}
+                                                        >
+                                                            {showEn ? `${item.related_sources.length} outlets` : `${item.related_sources.length} 家報導`}
+                                                        </span>
+                                                    )}
                                                     <span>•</span>
                                                     <span className="flex items-center gap-1" suppressHydrationWarning>
                                                         <Calendar className="w-3 h-3" />
