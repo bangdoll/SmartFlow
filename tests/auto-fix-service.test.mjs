@@ -136,20 +136,21 @@ test('small bilingual batches finish under budget and English sees repaired Chin
     assert.equal(h.updates.length, 4);
 });
 
-test('slow Chinese calls cannot starve English; each request uses the remaining deadline', async () => {
+test('slow Chinese calls cannot starve English; short slots stay unclaimed', async () => {
     const h = makeHarness({ translationMs: lang => lang === 'chinese' ? 60_000 : 1_000 });
     assert.deepEqual(await h.service.autoFixNewsContent(7, 2, budget), { chinese: 0, english: 2 });
     assert.equal(h.calls[0].options.timeout, 8_000);
-    assert.equal(h.calls[1].options.timeout, 4_400);
-    assert.equal(h.calls[2].started, 12_600);
+    assert.deepEqual(h.calls.map(call => call.lang), ['chinese', 'english', 'english']);
+    assert.equal(h.calls[1].started, 8_200);
+    assert.equal(h.items[1].bilingual_zh_retry_after, undefined);
     assert.ok(h.now() < 25_000);
 });
 
 test('both stalled translation batches stop at the total budget without writes', async () => {
     const h = makeHarness({ translationMs: 60_000 });
     assert.deepEqual(await h.service.autoFixNewsContent(7, 2, budget), { chinese: 0, english: 0 });
-    assert.equal(h.now(), 25_000);
-    assert.equal(h.calls.length, 4);
+    assert.equal(h.now(), 24_200);
+    assert.equal(h.calls.length, 3);
     assert.equal(h.updates.length, 0);
     assert.ok(h.calls.every(call => call.options.maxRetries === 0));
 });
@@ -241,7 +242,7 @@ test('real OpenAI SDK cancels stalled fetches with no hidden retries or detached
     const start = performance.now();
     assert.deepEqual(await service.autoFixNewsContent(7, 2, { timeBudgetMs: 240, requestTimeoutMs: 80 }), { chinese: 0, english: 0 });
     assert.ok(performance.now() - start < 1_000);
-    assert.equal(started, 4);
+    assert.equal(started, 2);
     assert.equal(aborted, started);
     assert.equal(active, 0);
 });
@@ -288,4 +289,28 @@ test('cron retains authentication, returns repair counts and passes the 25s/2-pe
     const json = await response.json();
     assert.equal(json.success, true);
     assert.deepEqual(json.fixed, { chinese: 2, english: 1, total: 3 });
+});
+
+test('a short second slot leaves Chinese unclaimed for the next scheduled round', async () => {
+    const h = makeHarness({ count: 2, readMs: 1200, writeMs: 700, translationMs: lang => lang === 'chinese' ? 6000 : 1000 });
+    assert.deepEqual(await h.service.autoFixNewsContent(7, 2, budget), { chinese: 1, english: 2 });
+    assert.equal(h.items[1].bilingual_zh_retry_after, undefined);
+    assert.equal(h.calls.filter(call => call.lang === 'chinese').length, 1);
+    assert.deepEqual(await h.service.autoFixNewsContent(7, 2, budget), { chinese: 1, english: 0 });
+});
+
+test('oldest due retry gets a full slot ahead of fresh arrivals, never before expiry', async () => {
+    const h = makeHarness();
+    h.items[1].bilingual_zh_retry_after = new Date(60000).toISOString();
+    h.items[2].bilingual_zh_retry_after = new Date(-1000).toISOString();
+    h.items[3].bilingual_zh_retry_after = new Date(-2000).toISOString();
+    await h.service.autoFixNewsContent(7, 1, budget);
+    assert.equal(h.updates[0].id, 3);
+    assert.equal(h.items[1].bilingual_zh_retry_after, new Date(60000).toISOString());
+});
+
+test('short custom budgets still allow both languages with the default request cap', async () => {
+    const h = makeHarness({ count: 1, translationMs: 400 });
+    assert.deepEqual(await h.service.autoFixNewsContent(7, 1, { timeBudgetMs: 4000 }), { chinese: 1, english: 1 });
+    assert.ok(h.now() <= 4000);
 });

@@ -19,6 +19,7 @@ interface AutoFixExecution {
     deadline: number;
     signal: AbortSignal;
     requestTimeoutMs: number;
+    minClaimMs: number;
 }
 
 function hasTimeRemaining(execution?: AutoFixExecution): boolean {
@@ -152,12 +153,29 @@ async function autoFixContent(language: RepairLanguage, daysBack: number, limit:
 
     // Cooldown happens BEFORE the batch limit so failed records cannot take the
     // next round's slots. State lives in Postgres and survives serverless restarts.
+    // Oldest expired claims first. Stable sorting preserves newest-first order
+    // among fresh rows when new arrivals compete with retries.
+    const retryTime = (item: RepairItem) => {
+        const value = item[retryField];
+        return value ? Date.parse(value) : Infinity;
+    };
     const pending = (items as RepairItem[] | null)?.filter(item => repairIssues(item, language).length > 0 &&
-        (!item[retryField] || Date.parse(item[retryField]) <= Date.now())).slice(0, limit) || [];
+        (!item[retryField] || Date.parse(item[retryField]) <= Date.now()))
+        .sort((a, b) => retryTime(a) - retryTime(b)).slice(0, limit) || [];
     console.log(`${prefix} Eligible: ${pending.length}`);
     let fixedCount = 0;
     for (const candidate of pending) {
         if (!hasTimeRemaining(execution)) break;
+        // Claiming starts an hour of cooldown. Avoid spending it on a short
+        // tail slot. Leave headroom for the claim and the verified write.
+        if (execution) {
+            const remainingMs = execution.deadline - Date.now();
+            const requiredMs = execution.minClaimMs;
+            if (remainingMs < requiredMs) {
+                console.log(`${prefix} Deferred before claim`, { id: candidate.id, remainingMs, requiredMs });
+                break;
+            }
+        }
         const retryAfter = new Date(Date.now() + RETRY_COOLDOWN_MS).toISOString();
         const context = { id: candidate.id, language, retryAfter };
         try {
@@ -244,6 +262,9 @@ export async function autoFixNewsContent(daysBack = 7, limit = 20, options?: Aut
         deadline,
         signal: AbortSignal.timeout(Math.max(0, Math.floor(deadline - Date.now()))),
         requestTimeoutMs,
+        // Allow 750 ms of database overhead. For shorter custom budgets cap
+        // the threshold at 80% of a language's half so reads can still fit.
+        minClaimMs: Math.min(requestTimeoutMs + 750, (options?.timeBudgetMs ?? Infinity) * 0.4),
     });
 
     // 1. 修復中文內容（英→中）
